@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Тетрадь для уравнений</title>
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#111);--ink:light-dark(#111,#eee);--mute:light-dark(#6b6b6b,#9a9a9a);
+--line:light-dark(#dcdcdc,#333);--act:light-dark(#f4f4f4,#1c1c1c);--field:light-dark(#fafafa,#181818)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.wrap{max-width:960px;margin:0 auto;padding:0 16px}
+header{border-bottom:1px solid var(--line)}
+header .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px;padding-block:16px}
+h1{font-size:24px;line-height:1.1;margin:0;font-weight:600;flex:1 1 auto}
+#status{font-size:14px;color:var(--mute);display:flex;align-items:center;gap:8px}
+#status i{width:8px;height:8px;border-radius:50%;border:1.5px solid var(--mute);flex:none}
+#status.on i{background:var(--ink);border-color:var(--ink)}
+.btn{min-height:44px;padding:0 18px;border-radius:6px;border:1px solid var(--ink);background:var(--ink);color:var(--bg);font-weight:500}
+.btn.o{background:transparent;color:var(--ink)}
+.btn:disabled{opacity:.5;cursor:default}
+#share{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:14px 0 0}
+#share[hidden]{display:none}
+#share label{font-size:14px;color:var(--mute)}
+#share input{flex:1 1 280px;min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--field);font-size:15px}
+#share .new{border:0;background:none;color:var(--mute);text-decoration:underline;min-height:44px;padding:0 6px;font-size:14px}
+.sheet{margin:16px 0 40px;border:1px solid var(--line);border-radius:6px;padding:18px 16px 32px 56px;min-height:60vh}
+.task{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:12px;margin:0 0 18px -44px;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.task span{font-size:13px;color:var(--mute);width:58px;text-align:right}
+#who{font-size:14px;color:var(--mute);margin:0 0 6px}
+#who:empty{display:none}
+ol{list-style:none;margin:0;padding:0;counter-reset:n}
+ol[hidden]{display:none}
+li{counter-increment:n;position:relative;border-radius:4px}
+li::before{content:counter(n);position:absolute;left:-44px;width:30px;text-align:right;top:50%;transform:translateY(-50%);font-size:13px;color:var(--mute)}
+li.act{background:var(--act)}
+math-field{display:block;width:100%;font-size:24px;padding:8px 10px;min-height:48px;border:0;border-radius:4px;background:transparent;color:var(--ink);outline:none;--caret-color:var(--ink);--selection-background-color:light-dark(#dedede,#3a3a3a);--contains-highlight-background-color:transparent;--placeholder-color:var(--mute);--smart-fence-color:var(--mute)}
+math-field:focus-within{box-shadow:inset 0 -1px 0 var(--ink)}
+math-field[read-only]:focus-within{box-shadow:none}
+math-field::part(menu-toggle),math-field::part(virtual-keyboard-toggle){display:none}
+.task math-field{background:var(--field);border:1px solid var(--line)}
+#warn{margin:12px 0 0;font-size:14px}
+#warn:empty{display:none}
+@media(max-width:600px){.sheet{padding-left:44px}.task{margin-left:-34px;gap:8px}.task span{width:46px;font-size:12px}li::before{left:-38px;width:26px}math-field{font-size:21px}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>Тетрадь для уравнений</h1>
+  <div id="status"><i></i><span>Подключаюсь…</span></div>
+  <button class="btn" id="save" type="button">Сохранить картинкой</button>
+</div></header>
+<main class="wrap">
+  <div id="share" hidden>
+    <label for="link">Ссылка для ученика</label>
+    <input id="link" readonly>
+    <button class="btn o" id="copy" type="button">Скопировать</button>
+    <button class="new" id="new" type="button">новый урок</button>
+  </div>
+  <p id="warn"></p>
+  <section class="sheet">
+    <div class="task"><span>Задание</span><math-field id="task" aria-label="Задание"></math-field></div>
+    <p id="who"></p>
+    <ol id="lines"></ol>
+    <ol id="view" hidden></ol>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/mathlive@0.111.4/mathlive.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.16.1/dist/mqtt.min.js"></script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const MF = window.MathfieldElement;
+try { MF.fontsDirectory = 'https://cdn.jsdelivr.net/npm/mathlive@0.111.4/fonts/'; MF.soundsDirectory = null; } catch (e) {}
+
+/* ---------- who am I: #t=ID teacher, #s=ID student ---------- */
+const rid = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+let m = location.hash.match(/^#([ts])=([a-z0-9]{6,32})$/);
+if (!m) {
+  let last = null;
+  try { last = localStorage.getItem('eqnb.lesson'); } catch (e) {}
+  m = [null, 't', last || rid()];
+  history.replaceState(null, '', '#t=' + m[2]);
+}
+const isT = m[1] === 't', id = m[2];
+try { if (isT) localStorage.setItem('eqnb.lesson', id); } catch (e) {}
+const KEY = 'eqnb.' + (isT ? 't.' : 's.') + id;
+
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
+let L = Array.isArray(saved.L) && saved.L.length ? saved.L.map(String) : [''];
+let task = typeof saved.k === 'string' ? saved.k : '';
+let act = 0;
+let stud = { L: [], a: -1, ts: 0 };   // what the teacher sees
+let taskTs = 0, restored = false;
+let otherOn = false;
+
+const lines = $('#lines'), vlist = $('#view'), taskF = $('#task');
+let fields = [], vfields = [];
+
+function make(v, ro) {
+  const f = new MF();
+  f.smartFence = true;
+  f.mathVirtualKeyboardPolicy = 'manual';
+  try { f.menuItems = []; } catch (e) {}
+  if (ro) f.setAttribute('read-only', '');
+  f.value = v;
+  return f;
+}
+taskF.mathVirtualKeyboardPolicy = 'manual';
+try { taskF.menuItems = []; } catch (e) {}
+const rowFor = f => { const li = document.createElement('li'); li.append(f); return li; };
+function focusAt(f, end) {
+  requestAnimationFrame(() => { f.focus(); try { f.position = end ? f.lastOffset : 0; } catch (e) {} });
+}
+function addLine(at, v = '') {
+  L.splice(at, 0, v);
+  const f = wire(make(v));
+  fields.splice(at, 0, f);
+  lines.insertBefore(rowFor(f), lines.children[at] || null);
+  act = at; changed();
+  return f;
+}
+function dropLine(at) {
+  L.splice(at, 1);
+  fields.splice(at, 1)[0].parentElement.remove();
+  act = Math.max(0, at - 1); changed();
+}
+function wire(f) {
+  f.addEventListener('focus', () => { act = fields.indexOf(f); changed(); });
+  f.addEventListener('input', () => { const i = fields.indexOf(f); if (i > -1) { L[i] = f.value; changed(); } });
+  f.addEventListener('keydown', e => {
+    const i = fields.indexOf(f);
+    if (e.key === 'Enter' && !e.isComposing && !e.shiftKey) {
+      e.preventDefault(); e.stopPropagation();
+      focusAt(addLine(i + 1), false);
+    } else if (e.key === 'Backspace' && f.value === '' && fields.length > 1) {
+      e.preventDefault(); e.stopPropagation();
+      dropLine(i); focusAt(fields[Math.max(0, i - 1)], true);
+    }
+  }, true);
+  f.addEventListener('move-out', e => {
+    const d = e.detail && e.detail.direction, i = fields.indexOf(f);
+    const down = d === 'forward' || d === 'downward';
+    const g = fields[down ? i + 1 : i - 1];
+    if (g) { e.preventDefault(); focusAt(g, !down); }
+  });
+  return f;
+}
+function mount() {
+  fields = L.map(v => wire(make(v)));
+  lines.replaceChildren(...fields.map(rowFor));
+}
+function store() { try { localStorage.setItem(KEY, JSON.stringify({ L, k: task })); } catch (e) {} }
+function changed() {
+  [...lines.children].forEach((li, i) => li.classList.toggle('act', i === act));
+  store();
+  later('s');
+}
+
+/* ---------- task ---------- */
+taskF.addEventListener('input', () => { task = taskF.value; store(); later('task'); });
+taskF.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); if (!isT) focusAt(fields[0], true); }
+}, true);
+
+/* ---------- live link over two public MQTT brokers ---------- */
+const base = 'eqnb/v2/' + id;
+const me = isT ? 't' : 's', other = isT ? 's' : 't';
+const BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+let clients = [];
+const timers = {};
+function pub(topic, payload, retain) {
+  for (const c of clients) if (c.connected) c.publish(base + '/' + topic, payload, { retain, qos: 0 });
+}
+function send(what) {
+  if (what === 's' && !isT) pub('s', JSON.stringify({ L, a: act, ts: Date.now() }), true);
+  if (what === 'task' && isT) pub('task', JSON.stringify({ k: task, ts: Date.now() }), true);
+}
+function later(what) {
+  if (timers[what]) return;
+  timers[what] = setTimeout(() => { timers[what] = 0; send(what); }, 120);
+}
+function parse(s) { try { const o = JSON.parse(s); return o && typeof o === 'object' ? o : null; } catch (e) { return null; } }
+function onMsg(topic, buf) {
+  const t = topic.slice(base.length + 1), s = buf.toString();
+  if (t === other + '/on') { otherOn = s === '1'; status(); return; }
+  if (t === 'task') {
+    const o = parse(s);
+    if (!o || typeof o.k !== 'string' || !(o.ts > taskTs)) return;
+    taskTs = o.ts;
+    if (!isT) { task = o.k; if (taskF.value !== task) taskF.value = task; store(); }
+    else if (!task) { task = o.k; taskF.value = task; store(); }
+    return;
+  }
+  if (t === 's') {
+    const o = parse(s);
+    if (!o || !Array.isArray(o.L) || !(o.ts > stud.ts)) return;
+    const next = { L: o.L.slice(0, 300).map(x => typeof x === 'string' ? x : ''), a: Number.isInteger(o.a) ? o.a : -1, ts: o.ts };
+    if (isT) { stud = next; renderView(); }
+    else if (!restored) {
+      restored = true;
+      if (L.every(x => !x.trim()) && next.L.some(x => x.trim())) { L = next.L.length ? next.L : ['']; mount(); store(); }
+    }
+  }
+}
+function connect() {
+  if (!window.mqtt) { $('#warn').textContent = 'Связь не загрузилась — проверьте интернет и обновите страницу.'; return; }
+  clients = BROKERS.map(url => {
+    const c = mqtt.connect(url, {
+      clientId: 'eqnb_' + rid(), keepalive: 20, reconnectPeriod: 3000, connectTimeout: 10000,
+      will: { topic: base + '/' + me + '/on', payload: '0', retain: true, qos: 0 }
+    });
+    c.on('connect', () => {
+      c.subscribe([base + '/task', base + '/s', base + '/' + other + '/on']);
+      c.publish(base + '/' + me + '/on', '1', { retain: true });
+      if (isT) { if (task) send('task'); } else if (restored || L.some(x => x.trim())) send('s');
+      status();
+    });
+    c.on('message', onMsg);
+    c.on('close', status);
+    c.on('error', () => {});
+    return c;
+  });
+  // a student's own retained copy is only for restoring; give it a moment
+  setTimeout(() => { if (!restored) { restored = true; if (!isT) send('s'); } }, 2500);
+  addEventListener('pagehide', () => { for (const c of clients) if (c.connected) c.publish(base + '/' + me + '/on', '0', { retain: true }); });
+}
+function status() {
+  const s = $('#status'), t = s.querySelector('span');
+  const on = clients.some(c => c.connected);
+  s.className = on && otherOn ? 'on' : '';
+  if (!on) t.textContent = clients.length ? 'Нет связи, переподключаюсь…' : 'Без связи';
+  else if (isT) t.textContent = otherOn ? 'Ученик на связи' : 'Ученик не подключён';
+  else t.textContent = otherOn ? 'Учитель видит вашу тетрадь' : 'Учитель не подключён';
+}
+
+/* ---------- teacher: student's sheet, read-only ---------- */
+function renderView() {
+  const b = stud;
+  if (!b.L.some(x => x.trim())) { $('#who').textContent = 'Ученик ещё ничего не написал.'; }
+  else $('#who').textContent = '';
+  const n = Math.max(b.L.length, 0);
+  while (vfields.length < n) { const f = make('', true); vfields.push(f); vlist.append(rowFor(f)); }
+  while (vfields.length > n) vfields.pop().parentElement.remove();
+  b.L.forEach((v, i) => {
+    if (vfields[i].value !== v) vfields[i].value = v;
+    vfields[i].parentElement.classList.toggle('act', i === b.a && otherOn);
+  });
+}
+
+/* ---------- teacher: share link ---------- */
+if (isT) {
+  const url = location.href.split('#')[0] + '#s=' + id;
+  $('#share').hidden = false;
+  $('#link').value = url;
+  $('#link').addEventListener('focus', e => e.target.select());
+  $('#copy').addEventListener('click', () => {
+    const b = $('#copy');
+    const done = ok => { b.textContent = ok ? 'Скопировано' : 'Выделите и скопируйте'; setTimeout(() => { b.textContent = 'Скопировать'; }, 2000); };
+    try { navigator.clipboard.writeText(url).then(() => done(true), () => { $('#link').select(); done(false); }); }
+    catch (e) { $('#link').select(); done(false); }
+  });
+  $('#new').addEventListener('click', () => {
+    try { localStorage.removeItem('eqnb.lesson'); } catch (e) {}
+    location.hash = '#t=' + rid();
+    location.reload();
+  });
+}
+
+/* ---------- picture ---------- */
+let mj = null;
+function loadMJ() {
+  if (mj) return mj;
+  mj = new Promise((res, rej) => {
+    window.MathJax = {
+      svg: { fontCache: 'local' },
+      options: { enableMenu: false },
+      startup: { typeset: false, ready() { MathJax.startup.defaultReady(); MathJax.startup.promise.then(res); } }
+    };
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg-full.js';
+    sc.onerror = () => { mj = null; rej(new Error('mathjax')); };
+    document.head.append(sc);
+  });
+  return mj;
+}
+const clean = t => String(t)
+  .replace(/\\(href|url|htmlData|class|cssId|style)\b/g, '')
+  .replace(/\\placeholder(\[[^\]]*\])?\{[^{}]*\}/g, '\\square ')
+  .replace(/\\mleft/g, '\\left').replace(/\\mright/g, '\\right');
+async function texImg(tex, px) {
+  const svg = MathJax.tex2svg(clean(tex), { display: true }).querySelector('svg');
+  const ex = px * 0.45;
+  const w = parseFloat(svg.getAttribute('width')) * ex, h = parseFloat(svg.getAttribute('height')) * ex;
+  svg.setAttribute('width', w); svg.setAttribute('height', h);
+  svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  svg.removeAttribute('style');
+  const str = new XMLSerializer().serializeToString(svg).replace(/currentColor/g, '#111');
+  const url = URL.createObjectURL(new Blob([str], { type: 'image/svg+xml' }));
+  const img = new Image(); img.src = url;
+  try { await img.decode(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  return { img, w, h };
+}
+function today() {
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate());
+}
+$('#save').addEventListener('click', async () => {
+  const btn = $('#save'), src = isT ? stud.L : L;
+  const rows = src.map((t, i) => ({ n: String(i + 1), t })).filter(x => x.t.trim());
+  const reset = (txt, ms) => { btn.textContent = txt; setTimeout(() => { btn.textContent = 'Сохранить картинкой'; btn.disabled = false; }, ms); };
+  if (!rows.length && !task.trim()) return reset('Лист пустой', 1500);
+  btn.disabled = true; btn.textContent = 'Готовлю…';
+  try {
+    await loadMJ();
+    const px = 26, gap = 16, left = 84, top = 28;
+    const items = [];
+    if (task.trim()) items.push({ n: 'Задание', t: task, task: true });
+    items.push(...rows);
+    for (const it of items) Object.assign(it, await texImg(it.t, px));
+    const W = Math.max(680, Math.ceil(Math.max(...items.map(i => i.w)) + left + 40));
+    let H = top;
+    for (const it of items) { it.y = H; it.rh = Math.max(46, it.h + 14); H += it.rh + (it.task ? gap * 2 : gap); }
+    H += 16;
+    const s = 2, c = document.createElement('canvas');
+    c.width = W * s; c.height = H * s;
+    const g = c.getContext('2d');
+    g.scale(s, s);
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+    g.textBaseline = 'middle'; g.textAlign = 'right';
+    for (const it of items) {
+      const cy = it.y + it.rh / 2;
+      g.font = (it.task ? '13px' : '14px') + ' system-ui, sans-serif';
+      g.fillStyle = '#6b6b6b';
+      g.fillText(it.n, left - 18, cy);
+      g.drawImage(it.img, left, cy - it.h / 2, it.w, it.h);
+      if (it.task) { g.strokeStyle = '#dcdcdc'; g.lineWidth = 1; g.beginPath(); g.moveTo(16, it.y + it.rh + gap - 0.5); g.lineTo(W - 16, it.y + it.rh + gap - 0.5); g.stroke(); }
+    }
+    const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'reshenie-' + today() + '.png';
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    reset('Сохранено', 1500);
+  } catch (e) {
+    reset('Не получилось', 1800);
+  }
+});
+
+/* ---------- start ---------- */
+if (!MF) {
+  $('#warn').textContent = 'Редактор формул не загрузился — проверьте интернет и обновите страницу.';
+} else {
+  taskF.value = task;
+  if (isT) {
+    lines.hidden = true; vlist.hidden = false;
+    taskF.setAttribute('placeholder', '\\text{впишите уравнение}');
+    renderView();
+  } else {
+    taskF.setAttribute('read-only', '');
+    mount();
+  }
+  connect();
+  status();
+}
+}
+</script>
+</body>
+</html>
